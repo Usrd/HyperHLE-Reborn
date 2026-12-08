@@ -319,23 +319,33 @@ impl Environment {
             }
         };
 
-        if locking_thread != current_thread {
+                if locking_thread == current_thread {
             match mutex.type_ {
                 MutexType::PTHREAD_MUTEX_NORMAL => {
-                    // This case is undefined,
-                    // but tests on macOS/iOS shows it is allowed!
-                    // Logging is capped: games like N.O.V.A. 3 unlock this mutex
-                    // from another thread every frame, flooding the log.
-                    static CROSS_UNLOCK_LOGGED: std::sync::atomic::AtomicU32 =
-                        std::sync::atomic::AtomicU32::new(0);
-                    let n = CROSS_UNLOCK_LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if n < 8 || n == 1000 {
-                        log!(
-                            "Warning: Allowing to unlock non-error-checking mutex #{mutex_id} for thread {current_thread}, locked by different thread {locking_thread}! (occurrence {})",
-                            n + 1
-                        );
-                    }
+                    // On real iOS (Darwin libpthread), locking a NORMAL mutex
+                    // already held by the current thread blocks until another
+                    // thread unlocks it. Games like Street Fighter II Collection
+                    // rely on this pattern as a binary semaphore for frame pacing.
+                    mutex.waiting_count += 1;
+                    self.block_on_mutex(mutex_id);
+                    return Ok(1);
                 }
+                MutexType::PTHREAD_MUTEX_ERRORCHECK => {
+                    log_dbg!("Attempted to lock error-checking mutex #{} for thread {}, already locked by same thread! Returning EDEADLK.", mutex_id, current_thread);
+                    return Err(EDEADLK);
+                }
+                MutexType::PTHREAD_MUTEX_RECURSIVE => {
+                    log_dbg!(
+                        "Increasing lock level on recursive mutex #{}, currently locked by thread {}.",
+                        mutex_id,
+                        locking_thread,
+                    );
+                    mutex.locked = Some((locking_thread, lock_count.checked_add(1).unwrap()));
+                    return Ok(lock_count.get() + 1);
+                }
+            }
+        }
+
                 MutexType::PTHREAD_MUTEX_ERRORCHECK | MutexType::PTHREAD_MUTEX_RECURSIVE => {
                     log_dbg!(
                         "Attempted to unlock error-checking or recursive mutex #{} for thread {}, locked by different thread {}! Returning EPERM.",
