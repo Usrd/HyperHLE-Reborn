@@ -418,6 +418,7 @@ jobs:
     - name: Build for Android  
       run: |
         set -o pipefail
+        mkdir -p target/aarch64-linux-android/release/deps
         cd android
         ../gradle/gradle-8.11.1/bin/gradle assembleRelease 2>&1 | tee ../build.log || {
           cd ..
