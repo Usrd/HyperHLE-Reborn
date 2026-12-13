@@ -208,7 +208,7 @@ impl Environment {
 
     /// Locks a mutex and returns the lock count or an error (as errno). Similar
     /// to `pthread_mutex_lock`, but for host code.
-    pub fn lock_mutex(&mut self, mutex_id: MutexId) -> Result<u32, i32> {
+        pub fn lock_mutex(&mut self, mutex_id: MutexId) -> Result<u32, i32> {
         let current_thread = self.current_thread;
         let mutex: &mut _ = self.mutex_state.mutexes.get_mut(&mutex_id).unwrap();
 
@@ -217,33 +217,13 @@ impl Environment {
             mutex.locked = Some((current_thread, NonZeroU32::new(1).unwrap()));
             return Ok(1);
         };
-                if locking_thread == current_thread {
+
+        if locking_thread == current_thread {
             match mutex.type_ {
                 MutexType::PTHREAD_MUTEX_NORMAL => {
-                    // On real iOS (Darwin libpthread), locking a NORMAL mutex
-                    // already held by the current thread blocks until another
-                    // thread unlocks it. Games like Street Fighter II Collection
-                    // rely on this pattern as a binary semaphore for frame pacing.
                     mutex.waiting_count += 1;
                     self.block_on_mutex(mutex_id);
                     return Ok(1);
-                }
-                MutexType::PTHREAD_MUTEX_ERRORCHECK => {
-                    log_dbg!("Attempted to lock error-checking mutex #{} for thread {}, already locked by same thread! Returning EDEADLK.", mutex_id, current_thread);
-                    return Err(EDEADLK);
-                }
-                MutexType::PTHREAD_MUTEX_RECURSIVE => {
-                    log_dbg!(
-                        "Increasing lock level on recursive mutex #{}, currently locked by thread {}.",
-                        mutex_id,
-                        locking_thread,
-                    );
-                    mutex.locked = Some((locking_thread, lock_count.checked_add(1).unwrap()));
-                    return Ok(lock_count.get() + 1);
-                }
-            }
-        }
-
                 }
                 MutexType::PTHREAD_MUTEX_ERRORCHECK => {
                     log_dbg!("Attempted to lock error-checking mutex #{} for thread {}, already locked by same thread! Returning EDEADLK.", mutex_id, current_thread);
