@@ -217,39 +217,33 @@ impl Environment {
             mutex.locked = Some((current_thread, NonZeroU32::new(1).unwrap()));
             return Ok(1);
         };
-
-        if locking_thread == current_thread {
+                if locking_thread == current_thread {
             match mutex.type_ {
                 MutexType::PTHREAD_MUTEX_NORMAL => {
-                    // POSIX says behaviour is undefined here; on real iOS the
-                    // guest would deadlock forever. We can't deadlock a single
-                    // host thread safely, and returning an error is actively
-                    // harmful: guests rarely check pthread_mutex_lock's return
-                    // value, and the failed lock sends them into corrupted
-                    // lock/unlock states that end in guest aborts (observed
-                    // with N.O.V.A. 3, which spun a mutex-unlock loop for
-                    // seconds after receiving EDEADLK here and then aborted).
-                    // We grant a "phantom" lock: it succeeds without changing
-                    // real ownership, and is consumed by a matching unlock
-                    // (see `unlock_mutex`), so the guest's lock/unlock pair
-                    // bookkeeping stays balanced without touching the lock
-                    // actually held by the other thread.
-                    static SELF_LOCK_LOGGED: std::sync::atomic::AtomicU64 =
-                        std::sync::atomic::AtomicU64::new(0);
-                    let bit = 1u64 << (mutex_id % 64);
-                    let logged =
-                        SELF_LOCK_LOGGED.fetch_or(bit, std::sync::atomic::Ordering::Relaxed);
-                    if logged & bit == 0 {
-                        log!(
-                            "Warning: pthread_mutex_lock: non-error-checking mutex #{mutex_id} would deadlock on thread {current_thread}; granting phantom lock instead (real iOS would deadlock here).",
-                        );
-                    }
-                    *mutex
-                        .phantom_locks
-                        .entry(current_thread)
-                        .and_modify(|c| *c += 1)
-                        .or_insert(1);
+                    // On real iOS (Darwin libpthread), locking a NORMAL mutex
+                    // already held by the current thread blocks until another
+                    // thread unlocks it. Games like Street Fighter II Collection
+                    // rely on this pattern as a binary semaphore for frame pacing.
+                    mutex.waiting_count += 1;
+                    self.block_on_mutex(mutex_id);
                     return Ok(1);
+                }
+                MutexType::PTHREAD_MUTEX_ERRORCHECK => {
+                    log_dbg!("Attempted to lock error-checking mutex #{} for thread {}, already locked by same thread! Returning EDEADLK.", mutex_id, current_thread);
+                    return Err(EDEADLK);
+                }
+                MutexType::PTHREAD_MUTEX_RECURSIVE => {
+                    log_dbg!(
+                        "Increasing lock level on recursive mutex #{}, currently locked by thread {}.",
+                        mutex_id,
+                        locking_thread,
+                    );
+                    mutex.locked = Some((locking_thread, lock_count.checked_add(1).unwrap()));
+                    return Ok(lock_count.get() + 1);
+                }
+            }
+        }
+
                 }
                 MutexType::PTHREAD_MUTEX_ERRORCHECK => {
                     log_dbg!("Attempted to lock error-checking mutex #{} for thread {}, already locked by same thread! Returning EDEADLK.", mutex_id, current_thread);
